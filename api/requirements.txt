@@ -1,0 +1,6 @@
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+pydantic-ai-slim[openai]==2.34.0
+pydantic-settings==2.15.0
+email-validator==2.3.0
+aiosmtplib==5.1.2

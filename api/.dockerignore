@@ -1,0 +1,9 @@
+**/__pycache__
+**/*.py[cod]
+.env
+.venv
+.pytest_cache
+.mypy_cache
+.ruff_cache
+# Image ships the app only; tests run on the host / in CI.
+tests

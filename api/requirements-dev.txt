@@ -1,0 +1,9 @@
+-r requirements.txt
+pytest==9.1.1
+pytest-asyncio==1.4.0
+aiosmtpd==1.4.6
+# Used directly by the tests (TestClient, ASGI transport), so it is declared here
+# instead of being relied on as a transitive dependency of the runtime packages.
+httpx2==2.12.0
+ruff==0.16.4
+mypy==2.3.1

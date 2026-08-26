@@ -1,0 +1,104 @@
+name: ai-message-router
+
+x-model: &model ${OLLAMA_MODEL:-qwen2.5:7b}
+
+# Published ports stay on the loopback interface - the LLM engine and the mail catcher are
+# local tooling. Drop the 127.0.0.1 prefix if the stack runs on a remote Docker host.
+services:
+  ollama:
+    image: ollama/ollama:0.32.15
+    environment:
+      # Keep the weights resident between requests - reloading a 7B model on CPU costs
+      # roughly two minutes, which would otherwise hit the first request after an idle spell.
+      OLLAMA_KEEP_ALIVE: 24h
+    volumes:
+      - ollama-models:/root/.ollama
+    ports:
+      - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+    healthcheck:
+      test: ["CMD", "ollama", "ps"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+    # Uncomment to run inference on an NVIDIA GPU (requires the container toolkit).
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # One-shot job: downloads the model weights and loads them into memory before the API
+  # starts, so that `docker compose up -d` returns an environment ready to serve requests
+  # instead of one where the first caller pays for the model load.
+  ollama-pull:
+    image: ollama/ollama:0.32.15
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: *model
+    entrypoint: ["/bin/sh", "-c"]
+    # The pull is retried, because a transient network error here would leave the API
+    # unstarted; the trailing generation is what forces the weights into memory.
+    command:
+      - |
+        for attempt in 1 2 3; do
+          if ollama pull "$${OLLAMA_MODEL}"; then
+            ollama run "$${OLLAMA_MODEL}" "ping" >/dev/null 2>&1
+            exit 0
+          fi
+          echo "pull attempt $${attempt} failed, retrying in 5s"
+          sleep 5
+        done
+        exit 1
+    restart: "no"
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    ports:
+      - "127.0.0.1:${MAILHOG_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILHOG_HTTP_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8025/api/v2/messages"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build: ./api
+    # The API only needs its read-only code and a socket; keep the blast radius small.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      ollama-pull:
+        condition: service_completed_successfully
+      mailhog:
+        condition: service_healthy
+    environment:
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: *model
+      SMTP_HOST: mailhog
+      SMTP_PORT: 1025
+      MAIL_FROM: ${MAIL_FROM:-message-router@example.com}
+      AGENT_TIMEOUT_SECONDS: ${AGENT_TIMEOUT_SECONDS:-180}
+      MAX_CONCURRENT_RUNS: ${MAX_CONCURRENT_RUNS:-4}
+      MAX_MODEL_REQUESTS: ${MAX_MODEL_REQUESTS:-8}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    # Uvicorn drains in-flight requests on SIGTERM; an agent run needs more than the
+    # default 10s window, so shutdown waits for it instead of cutting it off.
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+volumes:
+  ollama-models:  # persists pulled weights between compose down/up (not down -v)
